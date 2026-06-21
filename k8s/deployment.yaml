@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devops-app
+  namespace: devops-app
+  labels:
+    app: devops-app
+spec:
+  # Run 2 replicas for high availability
+  # If one pod crashes, the other keeps serving traffic
+  replicas: 2
+
+  # The selector tells the Deployment which pods it owns
+  # Must match the labels in the pod template below
+  selector:
+    matchLabels:
+      app: devops-app
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1        # Create 1 extra pod during update
+      maxUnavailable: 0  # Never have fewer than desired replicas during update
+      # Result: during update you briefly have 3 pods, then back to 2
+      # Zero-downtime deployments — this is critical in production
+
+  template:
+    metadata:
+      labels:
+        app: devops-app
+      annotations:
+        # Prometheus will scrape metrics from each pod at /metrics port 5000
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "5000"
+    spec:
+      containers:
+        - name: devops-app
+          # IMPORTANT: replace YOUR_DOCKERHUB_USERNAME with your actual username
+          image: nimesh25/devops-app:latest
+          imagePullPolicy: Always  # Always pull fresh image — ensures latest tag works
+
+          ports:
+            - containerPort: 5000
+              name: http
+
+          # Inject ConfigMap values as environment variables
+          envFrom:
+            - configMapRef:
+                name: devops-app-config
+
+          # Inject Secret values as environment variables
+          env:
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: devops-app-secret
+                  key: SECRET_KEY
+
+          # Liveness probe: if /health fails 3 times, restart the pod
+          # This is why we built that endpoint in Stage 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 15  # Wait 15s before first check (app startup time)
+            periodSeconds: 20
+            failureThreshold: 3
+
+          # Readiness probe: pod only receives traffic when /ready returns 200
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+
+          # Resource limits: prevent one buggy pod from eating all CPU/memory
+          # requests = guaranteed minimum
+          # limits = hard ceiling
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"     # 100 millicores = 0.1 CPU core
+            limits:
+              memory: "256Mi"
+              cpu: "250m"
+
+      # If your image is private on Docker Hub, you'd need:
+      # imagePullSecrets:
+      #   - name: dockerhub-credentials
